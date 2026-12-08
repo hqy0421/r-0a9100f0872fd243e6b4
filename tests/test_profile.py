@@ -107,4 +107,4 @@ class DeskTests(unittest.TestCase):
             desk = Desk(Store(Path(temp) / "test.sqlite3"), TestAdapter())
             result = desk.submit(drawing("needle"), None)["verdicts"][0]["result"]
             self.assertGreater(result["area"], 0)
-            self.assertEqual(len(result["ids"]), 8)
+            self.assertEqual(len(result["ids"]), len(list(references())))

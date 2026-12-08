@@ -3,7 +3,7 @@
 const el = (id) => document.getElementById(id);
 const drawing = el("drawing");
 const refDrawing = el("reference");
-const labels = {proportion: "比例剖面", margin: "粗细叶缘", veins: "脉线草图"};
+const labels = {proportion: "比例剖面", margin: "粗细叶缘", veins: "脉线草图", branching: "分叉接头"};
 const messages = {empty: "参考库为空", outside: "拒识 · 超出本馆参考范围", ambiguous: "拒识 · 前两类证据过近"};
 const modes = {outline: "沿外缘逐点点击，至少 8 点，提交时自动闭合。",
   base: "点选现有外缘点作为叶基。", tip: "点选现有外缘点作为叶尖。",
@@ -64,13 +64,16 @@ function fit(svg, points) {
   svg.setAttribute("viewBox", [x - border, y - border, w + 2 * border, h + 2 * border].join(" "));
 }
 
-function trace(svg, points, color, width, fill = "none", closed = false) {
+function trace(svg, points, color, width, fill = "none", closed = false, dash = null, opacity = null) {
   if (points.length < 2) return;
-  svgElement(svg, closed ? "polygon" : "polyline", {
+  const attrs = {
     points: points.map(p => p.join(",")).join(" "), stroke: color, fill,
     "stroke-width": width, "stroke-linejoin": "round", "stroke-linecap": "round",
     "vector-effect": "non-scaling-stroke",
-  });
+  };
+  if (dash) attrs["stroke-dasharray"] = dash;
+  if (opacity != null) attrs.opacity = String(opacity);
+  svgElement(svg, closed ? "polygon" : "polyline", attrs);
 }
 
 function pin(svg, point, color, title, radius) {
@@ -93,8 +96,111 @@ function renderDrawing(svg, form, proof, editing = false) {
   }
   for (const segment of proof?.sections ?? []) trace(svg, segment, "#9c4e26", 1.8);
   for (const stroke of proof?.strokes ?? []) trace(svg, stroke, "#9c4e26", 2.8);
+  if (proof && Array.isArray(proof.junctions)) renderTopology(svg, proof, radius);
   pin(svg, form.outline[form.base], "#214d36", "叶基", radius * 1.30);
   pin(svg, form.outline[form.tip], "#a35b2f", "叶尖", radius * 1.30);
+}
+
+// Branching evidence wire (see leafprofile/morphology/topology.py).  Clear
+// forks are drawn as warm highlights plus colour-coded joint markers; near
+// pairs without a clear joint are amber dashed and get a 连接未知 diamond.
+// Nothing here ever adds a connecting line for an unknown pair.
+function renderTopology(svg, wire, radius) {
+  for (const group of wire.forks ?? []) {
+    trace(svg, group.points, "#b5471f", 3.1, "none", false, null, 0.92);
+  }
+  for (const group of wire.unknown_strokes ?? []) {
+    trace(svg, group.points, "#d39a16", 2.6, "none", false, "8 6", 0.95);
+  }
+  for (const link of wire.unknown_links ?? []) {
+    trace(svg, [link.from, link.to], "#d39a16", 2.2, "none", false, "5 5");
+    const r = radius * 1.7;
+    const diamond = svgElement(svg, "polygon", {
+      points: [
+        [link.point[0], link.point[1] - r], [link.point[0] + r, link.point[1]],
+        [link.point[0], link.point[1] + r], [link.point[0] - r, link.point[1]],
+      ].map(p => p.join(",")).join(" "),
+      fill: "#d39a16", stroke: "#fff", "stroke-width": 1.4,
+      "vector-effect": "non-scaling-stroke", "data-topo": "unknown",
+      "data-topo-id": link.id,
+    });
+    svgElement(diamond, "title", {}).textContent = link.label;
+  }
+  for (const junction of wire.junctions ?? []) {
+    const color = junction.target === "midrib" ? "#1f7a4d" : "#c2571b";
+    svgElement(svg, "circle", {
+      cx: junction.point[0], cy: junction.point[1], r: radius * 2.2,
+      fill: "#ffffff", opacity: "0.55",
+    });
+    const marker = svgElement(svg, "circle", {
+      cx: junction.point[0], cy: junction.point[1], r: radius * 1.28,
+      fill: color, stroke: "#ffffff", "stroke-width": 1.5,
+      "vector-effect": "non-scaling-stroke", "data-topo": "junction",
+      "data-target": junction.target, "data-topo-id": junction.id,
+    });
+    svgElement(marker, "title", {}).textContent = junction.label;
+  }
+}
+
+function renderForkDetail(query, reference) {
+  const box = document.createElement("div");
+  box.className = "fork-detail";
+  const legend = document.createElement("div");
+  legend.className = "fork-legend";
+  legend.innerHTML =
+    '<span><i class="fork-dot" style="background:#1f7a4d"></i>清楚接头 · 支线接中脉</span>' +
+    '<span><i class="fork-dot" style="background:#c2571b"></i>清楚接头 · 支线接另一根侧脉</span>' +
+    '<span><i class="fork-diamond"></i>连接未知 · 靠近但无清楚接头，未自动连接</span>';
+  box.append(legend);
+  const summary = document.createElement("p");
+  summary.className = "fork-summary";
+  summary.textContent =
+    `本次比较采用的分叉证据：原图清楚接头 ${query.fork_count ?? 0} 处` +
+    `（接中脉 ${query.main_attachments ?? 0}、接另一根侧脉 ${query.lateral_attachments ?? 0}），` +
+    `连接未知 ${query.unknown_count ?? 0} 处；所选参照清楚接头 ${reference.fork_count ?? 0} 处` +
+    `（接中脉 ${reference.main_attachments ?? 0}、接另一根侧脉 ${reference.lateral_attachments ?? 0}），` +
+    `连接未知 ${reference.unknown_count ?? 0} 处。点击下方证据可在原图上定位对应接头。`;
+  box.append(summary);
+  const items = [
+    ...(query.junctions ?? []).map(junction => ({
+      id: junction.id, text: junction.label, kind: "clear", target: junction.target,
+    })),
+    ...(query.unknown_links ?? []).map(link => ({
+      id: link.id, kind: "unknown", target: null,
+      text: link.label + `（间隙约占基尖轴 ${(link.gap * 100).toFixed(1)}%）`,
+    })),
+  ];
+  if (items.length) {
+    const list = document.createElement("ul");
+    list.className = "fork-list";
+    for (const item of items) {
+      const row = document.createElement("li");
+      row.className = "fork-item " + item.kind + (item.target ? " target-" + item.target : "");
+      row.textContent = item.text;
+      row.tabIndex = 0;
+      row.setAttribute("role", "button");
+      row.dataset.topoId = item.id;
+      const activate = () => flashTopology(item.id);
+      row.onclick = activate;
+      row.onkeydown = (event) => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); activate(); }
+      };
+      list.append(row);
+    }
+    box.append(list);
+  }
+  return box;
+}
+
+function flashTopology(id) {
+  channel = "branching";
+  renderResults();
+  requestAnimationFrame(() => {
+    const marker = drawing.querySelector('[data-topo-id="' + id + '"]');
+    if (!marker) return;
+    marker.classList.add("topo-flash");
+    window.setTimeout(() => marker.classList.remove("topo-flash"), 1800);
+  });
 }
 
 function renderSketch(proof) {
@@ -157,6 +263,15 @@ function evidenceLabel(name, part) {
   if (name === "margin") metrics = "细 " + fmt(part.query.fine) + " / " + fmt(part.reference.fine) +
       "，粗 " + fmt(part.query.coarse) + " / " + fmt(part.reference.coarse);
   if (name === "veins") metrics = "侧脉 " + part.query.branch_count + " / " + part.reference.branch_count + " 笔";
+  if (name === "branching") metrics =
+    "原图 清楚接头 " + (part.query.fork_count ?? "—") +
+    "（接中脉 " + (part.query.main_attachments ?? 0) +
+    " / 接侧脉 " + (part.query.lateral_attachments ?? 0) +
+    "），连接未知 " + (part.query.unknown_count ?? 0) +
+    " ｜ 参照 " + (part.reference.fork_count ?? "—") +
+    "（" + (part.reference.main_attachments ?? 0) +
+    " / " + (part.reference.lateral_attachments ?? 0) +
+    "），未知 " + (part.reference.unknown_count ?? 0);
   return labels[name] + " · " + metrics + " · 距离 " + fmt(part.distance);
 }
 
@@ -180,11 +295,35 @@ function renderResults() {
     button.className = "candidate";
     button.setAttribute("aria-pressed", String(index === candidateIndex));
     const name = document.createElement("span");
+    name.className = "candidate-name";
     name.textContent = data.taxa[candidate.taxon];
+    const meta = document.createElement("span");
+    meta.className = "candidate-meta";
+    const branchPart = candidate.parts?.branching;
+    if (branchPart?.used && branchPart.reference) {
+      const refWire = branchPart.reference;
+      const badge = document.createElement("em");
+      badge.className = "topo-badge";
+      const bits = [];
+      if (refWire.main_attachments) bits.push("接中脉 " + refWire.main_attachments);
+      if (refWire.lateral_attachments) bits.push("接侧脉 " + refWire.lateral_attachments);
+      if (refWire.unknown_count) bits.push("连接未知 " + refWire.unknown_count);
+      badge.textContent = bits.join(" · ");
+      meta.append(badge);
+    }
     const distance = document.createElement("span");
+    distance.className = "candidate-distance";
     distance.textContent = fmt(candidate.distance);
-    button.append(name, distance);
-    button.onclick = () => { candidateIndex = index; renderResults(); };
+    meta.append(distance);
+    button.append(name, meta);
+    button.onclick = () => {
+      candidateIndex = index;
+      // Clicking a candidate opens the adopted branching evidence on the
+      // original drawing when that channel participated; otherwise fall back
+      // to the primary proportion view.
+      channel = candidate.parts?.branching?.used ? "branching" : "proportion";
+      renderResults();
+    };
     el("candidates").append(button);
   }
   const candidate = result?.candidates[candidateIndex];
@@ -204,6 +343,10 @@ function renderResults() {
     button.disabled = !part.used;
     button.onclick = () => { channel = name; renderResults(); };
     el("evidence").append(button);
+  }
+  if (candidate.parts.branching?.used) {
+    el("evidence").append(renderForkDetail(candidate.parts.branching.query,
+                                          candidate.parts.branching.reference));
   }
 }
 

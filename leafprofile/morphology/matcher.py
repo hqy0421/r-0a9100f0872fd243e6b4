@@ -8,7 +8,18 @@ from .features import CHANNELS, Profile, describe
 from .geometry import parse_sketch
 
 
-WEIGHTS = {"proportion": .50, "margin": .25, "veins": .25}
+WEIGHTS = {"proportion": .50, "margin": .25, "veins": .25, "branching": .20}
+
+# branching signature layout:
+# (fork count, 4 midrib-attachment bands, 4 lateral-attachment bands,
+#  unknown near-link count, main-vein axial coverage)
+# The eight band counts carry the decisive direct-vs-nested evidence and use
+# the largest per-position factors.  Unknown sites stay a modest term: a near
+# pair is never unioned into a fork, so its missing attachment already moves
+# the matching lateral band, while the wire/UI reports 连接未知 explicitly.
+# Coverage is a coarse midrib-span check (it is ~1.0 for every complete
+# specimen in the collection, so its large factor is inert on the fixtures).
+BRANCHING_FACTORS = (.10, .50, .50, .50, .50, .50, .50, .50, .50, .35, 2.0)
 
 
 @dataclass(frozen=True)
@@ -27,7 +38,8 @@ class Adapter(Protocol):
 
 def distance(channel, left, right):
     factors = {"proportion": (1.8,) * 8, "margin": (34, 13),
-               "veins": (.12, .85, .85, .85, .85)}
+               "veins": (.12, .85, .85, .85, .85),
+               "branching": BRANCHING_FACTORS}
     return min(1., mean(abs(a - b) * f for a, b, f in zip(left, right, factors[channel])))
 
 
